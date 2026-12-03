@@ -269,7 +269,7 @@ static constexpr bool kDashSingleCanStandalone = true;
 static constexpr bool kDashSingleCanStandalone = false;
 #endif
 
-#if defined(DRIVER_T2CAN_DUAL) && !defined(DASH_SINGLE_CAN_STANDALONE)
+#if (defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)) && !defined(DASH_SINGLE_CAN_STANDALONE)
 static constexpr bool kDashCan2Available = true;
 #else
 static constexpr bool kDashCan2Available = false;
@@ -2373,7 +2373,7 @@ static void dashCheckBusHealth()
 #endif
 static WebServer server(80);
 
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
 // CAN2 (bus B / MCP2515, X197 pin 9/10) traffic counters — defined in main.cpp.
 uint32_t t2canBus2RxCount(void);
 uint32_t t2canBus2TxCount(void);
@@ -2381,6 +2381,7 @@ uint32_t t2canBus2TxErrCount(void);
 uint8_t t2canBus2Eflg(void);
 uint32_t t2canBus2RecoveryCount(void);
 uint8_t t2canBus2ConsecutiveTxFailures(void);
+uint32_t t2canBus2RxDropped(void);
 const DashTxEvidence &t2canServiceTxEvidence(void);
 uint8_t t2canServiceLastCommand(void);
 uint8_t t2canServiceBurstRemaining(void);
@@ -2512,7 +2513,7 @@ static void appendTwaiDiagJson(String &j, unsigned long now)
 
 static void appendServiceDiagJson(String &j, unsigned long now)
 {
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
     const DashTxEvidence &ev = t2canServiceTxEvidence();
     uint8_t cmd = t2canServiceLastCommand();
     j += R"JSON(,"serviceDiag":{"state":)JSON";
@@ -3142,11 +3143,13 @@ static void handleStatus()
     j += txCount;
     j += ",\"txerr\":";
     j += txErrCount;
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
     j += ",\"can2Recovery\":";
     j += t2canBus2RecoveryCount();
     j += ",\"can2ConsecutiveTxFailures\":";
     j += t2canBus2ConsecutiveTxFailures();
+    j += ",\"can2RxDropped\":";
+    j += t2canBus2RxDropped();
 #endif
     j += ",\"fd\":";
     j += followDist;
@@ -3203,7 +3206,7 @@ static void handleStatus()
              ",\"err\":" + String(muxErr[i]) + "}";
     }
     j += "]";
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
     j += ",\"can2\":{\"rx\":";
     j += t2canBus2RxCount();
     j += ",\"tx\":";
@@ -3936,7 +3939,7 @@ static String dashLightingConfigJson()
     j += "\",\"frequency_value\":";
     j += dashLightingFrequency;
     j += ",\"bus2_available\":";
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
     j += "true";
 #else
     j += "false";
@@ -4741,7 +4744,7 @@ static void handleRecStatus()
     server.send(200, "application/json", j);
 }
 
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
 // Defined in main.cpp — controls the bus B (X197 pin 9/10) service-mode injector
 // and exposes the discovered-ID table sniffed on bus B.
 void t2canSetServiceMode(bool on);
@@ -7450,6 +7453,8 @@ static const char *getFirmwareArtifact()
 {
 #if defined(DRIVER_T2CAN_DUAL)
     return "firmware-lilygo-t2can-dual.bin";
+#elif defined(DRIVER_T2CAN_FD)
+    return "firmware-lilygo-t2can-fd.bin";
 #elif defined(DRIVER_ESP32_EXT_MCP2515)
     return "firmware-esp32-ext-mcp2515.bin";
 #else
@@ -8064,7 +8069,7 @@ static void mcpDashboardSetup(CarManagerBase *handler, CanDriver *driver)
     server.on("/rec_start", HTTP_POST, handleRecStart);
     server.on("/rec_stop", HTTP_POST, handleRecStop);
     server.on("/rec_status", HTTP_GET, handleRecStatus);
-#if defined(DRIVER_T2CAN_DUAL) && !defined(DASH_SINGLE_CAN_STANDALONE)
+#if (defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)) && !defined(DASH_SINGLE_CAN_STANDALONE)
     server.on("/service_mode", HTTP_GET, handleServiceMode);
     server.on("/service_mode", HTTP_POST, handleServiceMode);
     server.on("/stalk_test", HTTP_GET, handleStalkTest);

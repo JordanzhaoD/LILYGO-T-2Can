@@ -95,6 +95,7 @@ public:
 
     uint32_t recoveryCount() const { return recoveryCount_; }
     uint8_t consecutiveTxFailures() const { return consecutiveTxFailures_; }
+    uint32_t rxOverrunCount() const { return mcp_.rxOverrunCount(); }
 
     MCP2518FD &mcp() { return mcp_; }
 

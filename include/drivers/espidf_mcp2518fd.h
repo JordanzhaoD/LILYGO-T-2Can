@@ -21,6 +21,8 @@ protected:
     bool exchange(uint8_t *buf, size_t len) override
     {
         ensureBus();
+        if (!device_)
+            return false;
         spi_transaction_t t = {};
         t.length = len * 8;
         t.tx_buffer = buf;
@@ -42,13 +44,16 @@ private:
         bus.sclk_io_num = SPI_SCK;
         bus.quadwp_io_num = -1;
         bus.quadhd_io_num = -1;
-        spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
+        if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK &&
+            spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_ERR_INVALID_STATE)
+            return; // bus init failed: exchange() reports false via device_ check
         spi_device_interface_config_t dev = {};
         dev.clock_speed_hz = 10000000; // 10 MHz: the MCP2518FD's SPI ceiling
         dev.mode = 0;
         dev.spics_io_num = csPin_;
         dev.queue_size = 1;
-        spi_bus_add_device(SPI2_HOST, &dev, &device_);
+        if (spi_bus_add_device(SPI2_HOST, &dev, &device_) != ESP_OK)
+            device_ = nullptr;
     }
 
     spi_device_handle_t device_ = nullptr;

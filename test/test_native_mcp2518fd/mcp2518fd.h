@@ -9,10 +9,11 @@
 // A virtual MCP2518FD chip for native tests: it implements only the SPI
 // transport primitive and emulates the register/RAM map plus the handful of
 // SFR semantics the driver protocol depends on (mode transitions after RESET
-// and C1CON writes, TXQ completion on TXREQ, RX FIFO delivery via UA + UINC).
-// Everything above the transport — init sequence, bit-timing writes, frame
-// packing, FIFO pops — is the REAL shared core logic, so the tests pin the
-// protocol the hardware will actually see.
+// and C1CON writes, config-mode-only register bits, TXQ completion on TXREQ,
+// RX FIFO delivery via UA + UINC, HS/C event-bit clearing on write-0,
+// TREC bus-off bit). Everything above the transport — init sequence, bit
+// timing writes, frame packing, FIFO pops — is the REAL shared core logic,
+// so the tests pin the protocol the hardware will actually see.
 class MCP2518FD : public MCP2518FDCore
 {
 public:
@@ -20,18 +21,30 @@ public:
     static constexpr uint32_t kRamBase = 0x400;
     static constexpr uint32_t kRamBytes = 0x800;
 
-    explicit MCP2518FD(uint8_t csPin) : MCP2518FDCore(csPin) {}
+    explicit MCP2518FD(uint8_t csPin) : MCP2518FDCore(csPin)
+    {
+        initPorState();
+    }
 
     // ── scripted inputs (what each test arranges) ──
     bool stuckMode = false; // OPMOD never follows REQOP: mode confirm must time out
-    bool txFail = false;    // transmissions complete with TXABT|TXERR
-    bool busOff_ = false;
+    bool txFail = false;    // transmissions complete aborted (TXABT)
+    bool txEvents = false;  // transmissions complete OK but with TXLARB|TXERR event bits set
+    bool txHang = false;    // TXREQ never completes (bus dead): send must time out and abort
+    int exchangeCount = 0;
 
     void setBusOff(bool on)
     {
         uint32_t t = get32(map_ + 0x034);
         t = on ? (t | (1u << 21)) : (t & ~(1u << 21));
         put32(map_ + 0x034, t);
+    }
+
+    void setRxOverrun(bool on)
+    {
+        uint32_t sta = get32(map_ + 0x060);
+        sta = on ? (sta | (1u << 3)) : (sta & ~(1u << 3)); // RXOVIF
+        put32(map_ + 0x060, sta);
     }
 
     void scriptRx(uint32_t id, const uint8_t *data, uint8_t dlc)
@@ -59,6 +72,7 @@ public:
 protected:
     bool exchange(uint8_t *buf, size_t len) override
     {
+        exchangeCount++;
         if (len < 2)
             return false;
         uint16_t header = static_cast<uint16_t>((buf[0] << 8) | buf[1]);
@@ -76,14 +90,7 @@ protected:
             memcpy(buf + 2, map_ + addr, len - 2);
             break;
         case MCP2518_INSTRUCTION_WRITE:
-            {
-                // OPMOD is chip-owned status: a CPU write never changes it.
-                uint32_t opmodOwned = 0;
-                if (addr == 0x000)
-                    opmodOwned = get32(map_ + 0x000) & (7u << 21);
-                memcpy(map_ + addr, buf + 2, len - 2);
-                applyWriteSideEffects(addr, opmodOwned);
-            }
+            applyWrite(addr, buf + 2, len - 2);
             break;
         default:
             return false;
@@ -97,6 +104,12 @@ protected:
 private:
     uint8_t map_[kSfrBytes + kRamBytes] = {};
     bool hasRx_ = false;
+
+    // POR state: OPMOD = Configuration mode (REGISTER 3-7, R-100).
+    void initPorState()
+    {
+        put32(map_ + 0x000, 4u << 21);
+    }
 
     static uint32_t get32(const uint8_t *p)
     {
@@ -112,41 +125,77 @@ private:
         p[3] = (v >> 24) & 0xFF;
     }
 
-    void applyWriteSideEffects(uint16_t addr, uint32_t opmodOwned)
+    // Configuration-mode-only fields (REGISTER 3-x, note "can only be
+    // modified in Configuration mode"): writes outside Configuration mode
+    // leave them untouched. The driver must therefore configure them BEFORE
+    // requesting the mode — this enforcement is what pins the init order.
+    static constexpr uint32_t kCfgTxqen = 1u << 20;                                    // C1CON.TXQEN
+    static constexpr uint32_t kCfgFifo = (7u << 29) | (0x1Fu << 24) | (1u << 0);       // PLSIZE | FSIZE | TXEN
+
+    void applyWrite(uint16_t addr, const uint8_t *data, size_t len)
     {
-        if (addr == 0x000) // C1CON: mode request -> OPMOD follows instantly
+        const bool inConfig = ((get32(map_ + 0x000) >> 21) & 7) == 4;
+        uint32_t mask = 0;   // chip-owned bits: the CPU write cannot change them
+        uint32_t held = 0;   // their pre-write values
+
+        if (addr == 0x000)
+        {
+            mask = (7u << 21) | (inConfig ? 0u : kCfgTxqen); // OPMOD (+TXQEN outside config)
+            held = get32(map_ + 0x000) & mask;
+        }
+        else if (addr == 0x050 || addr == 0x05C)
+        {
+            if (!inConfig)
+            {
+                mask = kCfgFifo;
+                held = get32(map_ + addr) & mask;
+            }
+        }
+
+        memcpy(map_ + addr, data, len); // the CPU write lands...
+
+        // ...but chip-owned bits keep their pre-write values.
+        if (mask)
+        {
+            uint32_t v = get32(map_ + addr);
+            put32(map_ + addr, (v & ~mask) | held);
+        }
+
+        if (addr == 0x000)
         {
             uint32_t con = get32(map_ + 0x000);
-            if (stuckMode)
-                con = (con & ~(7u << 21)) | opmodOwned; // keep the old status
-            else
+            if (!stuckMode)
             {
                 uint32_t reqop = (con >> 24) & 7;
                 con = (con & ~(7u << 21)) | (reqop << 21);
             }
             put32(map_ + 0x000, con);
         }
-        else if (addr == 0x050) // C1TXQCON
+        else if (addr == 0x050)
         {
-            uint32_t con = get32(map_ + 0x050);
-            if (con & (1u << 9)) // TXREQ: transmit the staged message now
+            uint32_t txq = get32(map_ + 0x050);
+            if (txq & (1u << 9)) // TXREQ: transmit the staged message now
                 completeTx();
-            else if (con & 1u)   // TXEN config: allocate the TXQ window
-                put32(map_ + 0x058, kRamBase);
+            else if (inConfig && (txq & 1u))
+                put32(map_ + 0x058, kRamBase); // C1TXQUA allocation
         }
-        else if (addr == 0x05C) // C1FIFOCON1 (receive FIFO 1)
+        else if (addr == 0x05C)
         {
-            uint32_t con = get32(map_ + 0x05C);
-            if ((con & 1u) == 0) // TXEN=0: RX FIFO config -> allocate its window
-                put32(map_ + 0x064, kRamBase + 16);
-            if (con & (1u << 8)) // UINC: the consumed message has been popped
+            uint32_t fifo = get32(map_ + 0x05C);
+            if (inConfig && (fifo & 1u) == 0)
+                put32(map_ + 0x064, kRamBase + 16); // C1FIFOUA1 allocation
+            if (fifo & (1u << 8)) // UINC: the consumed message was popped
                 hasRx_ = false;
             syncRxFifoSta();
         }
+        // addr == 0x060 (FIFOSTA1): the memcpy already applied HS/C write-0
+        // clearing, which is exactly the chip's documented behavior.
     }
 
     void completeTx()
     {
+        if (txHang)
+            return; // bus dead: TXREQ stays set until the driver aborts
         const uint8_t *obj = map_ + get32(map_ + 0x058);
         lastSentId = get32(obj + 0) & 0x7FF;
         lastSentDlc = get32(obj + 4) & 0x0F;
@@ -156,7 +205,9 @@ private:
         put32(map_ + 0x050, con);
         uint32_t sta = get32(map_ + 0x054);
         if (txFail)
-            sta |= (1u << 7) | (1u << 5); // TXABT | TXERR
+            sta |= (1u << 7); // TXABT: the message was aborted, never sent
+        if (txEvents)
+            sta |= (1u << 6) | (1u << 5); // TXLARB|TXERR: sent despite events
         put32(map_ + 0x054, sta);
     }
 

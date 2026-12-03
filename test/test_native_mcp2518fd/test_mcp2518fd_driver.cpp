@@ -72,20 +72,22 @@ void test_five_consecutive_send_failures_trigger_one_recovery()
     TEST_ASSERT_EQUAL_UINT8(0, drv->consecutiveTxFailures());
 }
 
-void test_recovery_does_not_retrigger_inside_the_cooldown()
+void test_recovery_cooldown_boundary_is_exact()
 {
     TEST_ASSERT_TRUE(drv->init());
     drv->mcp().txFail = true;
     CanFrame f;
     f.id = 0x045;
+    uint32_t tStart = fakeMillis; // failing sends cost no simulated time
     for (int i = 0; i < 5; i++)
-        drv->send(f);
-    for (int i = 0; i < 5; i++) // still inside the 3 s cooldown
+        drv->send(f); // recovery #1 starts at tStart == lastRecoveryMs_
+    TEST_ASSERT_EQUAL_UINT32(1, drv->recoveryCount());
+    fakeMillis = tStart + 2999; // 1 ms inside the 3 s cooldown
+    for (int i = 0; i < 5; i++)
         drv->send(f);
     TEST_ASSERT_EQUAL_UINT32(1, drv->recoveryCount());
-    fakeMillis += 3000; // cooldown elapsed
-    for (int i = 0; i < 5; i++)
-        drv->send(f);
+    fakeMillis = tStart + 3000; // exactly at the boundary
+    drv->send(f);
     TEST_ASSERT_EQUAL_UINT32(2, drv->recoveryCount());
 }
 
@@ -217,6 +219,20 @@ void test_bus_off_triggers_recovery()
     TEST_ASSERT_EQUAL_UINT32(1, drv->recoveryCount());
 }
 
+void test_busoff_check_throttle_boundary_is_exact()
+{
+    TEST_ASSERT_TRUE(drv->init());
+    TEST_ASSERT_EQUAL_UINT32(10, fakeMillis); // init cost: one delayMs(10)
+    drv->mcp().setBusOff(true);
+    CanFrame f;
+    fakeMillis = 999; // 1 ms inside the 1 s check throttle
+    TEST_ASSERT_FALSE(drv->read(f));
+    TEST_ASSERT_EQUAL_UINT32(0, drv->recoveryCount());
+    fakeMillis = 1000; // exactly at the throttle boundary
+    TEST_ASSERT_FALSE(drv->read(f)); // no frame, but the bus-off check runs
+    TEST_ASSERT_EQUAL_UINT32(1, drv->recoveryCount());
+}
+
 void test_bus_off_recovery_respects_the_cooldown()
 {
     TEST_ASSERT_TRUE(drv->init());
@@ -287,6 +303,54 @@ void test_dbtcfg_500k_40m() {
 }
 
 
+// ── Review fix C2: TXLARB/TXERR are event bits — a frame that lost
+// arbitration but retransmitted successfully MUST count as sent ──
+
+void test_send_succeeds_when_frame_survived_arbitration_loss()
+{
+    TEST_ASSERT_TRUE(drv->init());
+    drv->mcp().txEvents = true;
+    CanFrame f;
+    f.id = 0x045;
+    f.dlc = 8;
+    memcpy(f.data, kFrameData, 8);
+    TEST_ASSERT_TRUE(drv->send(f));
+    TEST_ASSERT_EQUAL_UINT32(0x045, drv->mcp().lastSentId);
+    TEST_ASSERT_EQUAL_UINT8(0, drv->consecutiveTxFailures());
+}
+
+// ── Review fix C3: RX FIFO depth 16 + overflow diagnostic ──
+
+void test_rx_fifo_is_sixteen_messages_deep()
+{
+    TEST_ASSERT_TRUE(drv->init());
+    TEST_ASSERT_EQUAL_UINT32(15, (drv->mcp().reg(0x05C) >> 24) & 0x1F); // FSIZE
+}
+
+void test_rx_overrun_is_counted_then_cleared()
+{
+    TEST_ASSERT_TRUE(drv->init());
+    drv->mcp().setRxOverrun(true);
+    CanFrame f;
+    TEST_ASSERT_FALSE(drv->read(f)); // no frame, but the overrun flag is seen
+    TEST_ASSERT_EQUAL_UINT32(1, drv->rxOverrunCount());
+    TEST_ASSERT_FALSE(drv->read(f)); // flag was cleared: no double count
+    TEST_ASSERT_EQUAL_UINT32(1, drv->rxOverrunCount());
+}
+
+// ── Review fix I2/M-c: dead-bus send times out and aborts the request ──
+
+void test_send_timeout_aborts_the_request()
+{
+    TEST_ASSERT_TRUE(drv->init());
+    drv->mcp().txHang = true;
+    CanFrame f;
+    f.id = 0x045;
+    TEST_ASSERT_FALSE(drv->send(f));
+    TEST_ASSERT_EQUAL_UINT32(0, drv->mcp().reg(0x050) & (1u << 9)); // TXREQ aborted
+    TEST_ASSERT_EQUAL_UINT8(1, drv->consecutiveTxFailures());
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -295,7 +359,7 @@ int main()
     RUN_TEST(test_init_fails_closed_when_mode_never_confirms);
     RUN_TEST(test_init_resets_the_chip_once);
     RUN_TEST(test_five_consecutive_send_failures_trigger_one_recovery);
-    RUN_TEST(test_recovery_does_not_retrigger_inside_the_cooldown);
+    RUN_TEST(test_recovery_cooldown_boundary_is_exact);
     RUN_TEST(test_send_success_resets_the_failure_counter);
     RUN_TEST(test_read_without_a_frame_returns_false);
     RUN_TEST(test_read_returns_the_scripted_frame_intact);
@@ -307,6 +371,7 @@ int main()
     RUN_TEST(test_send_failure_reports_false_through_the_callback);
     RUN_TEST(test_bus_off_triggers_recovery);
     RUN_TEST(test_bus_off_recovery_respects_the_cooldown);
+    RUN_TEST(test_busoff_check_throttle_boundary_is_exact);
     RUN_TEST(test_instruction_constants_match_the_working_library);
     RUN_TEST(test_spi_header_read_addr_0x001);
     RUN_TEST(test_spi_header_write_high_address);
@@ -314,5 +379,9 @@ int main()
     RUN_TEST(test_spi_header_keeps_low_12_address_bits_only);
     RUN_TEST(test_nbtcfg_500k_40m);
     RUN_TEST(test_dbtcfg_500k_40m);
+    RUN_TEST(test_send_succeeds_when_frame_survived_arbitration_loss);
+    RUN_TEST(test_rx_fifo_is_sixteen_messages_deep);
+    RUN_TEST(test_rx_overrun_is_counted_then_cleared);
+    RUN_TEST(test_send_timeout_aborts_the_request);
     return UNITY_END();
 }
