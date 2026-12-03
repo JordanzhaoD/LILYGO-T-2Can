@@ -11,11 +11,12 @@
 #else
 #include <Arduino.h>
 #endif
-#ifdef DRIVER_T2CAN_DUAL
-// LILYGO T-2Can: native TWAI is the primary bus (FSD/speed pipeline, unchanged);
-// an MCP2515 over SPI is a second bus monitored alongside it. Drive the primary
-// through the existing DRIVER_TWAI path and bolt the secondary on top. DRIVER_TWAI
-// must be defined before app.h so its CAN-task globals are declared.
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
+// LILYGO T-2Can / T-2CAN-FD: native TWAI is the primary bus (FSD/speed pipeline,
+// unchanged); a SPI CAN controller is a second bus monitored alongside it. Drive
+// the primary through the existing DRIVER_TWAI path and bolt the secondary on
+// top. DRIVER_TWAI must be defined before app.h so its CAN-task globals are
+// declared. DUAL = MCP2515 (classic board); FD = MCP2518FD (T-2CAN-FD V1.0).
 #define DRIVER_TWAI
 #ifndef T2CAN_SECONDARY_BUS
 #define T2CAN_SECONDARY_BUS CAN_BUS_PARTY
@@ -25,8 +26,10 @@
 #include "app.h"
 #include "dash_tx_evidence.h"
 
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL)
 #include "drivers/esp32_mcp2515_driver.h"
+#elif defined(DRIVER_T2CAN_FD)
+#include "drivers/mcp2518fd_driver.h"
 #endif
 
 #ifdef DRIVER_MCP2515
@@ -92,8 +95,12 @@ static bool appTwaiGpioValid(gpio_num_t pin, bool tx)
 }
 #endif
 
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
+#if defined(DRIVER_T2CAN_DUAL)
 static std::unique_ptr<ESP32_MCP2515Driver> appDriverSecondary;
+#elif defined(DRIVER_T2CAN_FD)
+static std::unique_ptr<ESP32_MCP2518FDDriver> appDriverSecondary;
+#endif
 static volatile uint32_t t2canSecondaryRxCount = 0;
 static volatile uint32_t t2canSecondaryTxCount = 0;
 static volatile uint32_t t2canSecondaryTxErrCount = 0;
@@ -125,6 +132,7 @@ static void t2canSetupSecondary()
     gpio_set_level((gpio_num_t)MCP2515_RST_PIN, 1);
     delay(20);
 #endif
+#if defined(DRIVER_T2CAN_DUAL)
     appDriverSecondary = std::make_unique<ESP32_MCP2515Driver>(PIN_CAN_CS);
     if (!appDriverSecondary->init())
     {
@@ -133,6 +141,16 @@ static void t2canSetupSecondary()
     }
     appDriverSecondary->setReceiveAllMode();
     Serial.println("CAN B (MCP2515) ready @ 500k");
+#elif defined(DRIVER_T2CAN_FD)
+    appDriverSecondary = std::make_unique<ESP32_MCP2518FDDriver>(PIN_CAN_CS);
+    if (!appDriverSecondary->init())
+    {
+        Serial.println("CAN B (MCP2518FD) init failed");
+        return;
+    }
+    appDriverSecondary->setReceiveAllMode();
+    Serial.println("CAN B (MCP2518FD classic) ready @ 500k");
+#endif
 }
 
 // Transmit direct secondary-bus commands. Handler-driven Legacy NAG and smart
@@ -492,7 +510,13 @@ static void t2canBus2HealthTick()
     if (now - last < 500)
         return;
     last = now;
+#if defined(DRIVER_T2CAN_DUAL)
     t2canSecondaryEflg = appDriverSecondary->mcp().getErrorFlags();
+#elif defined(DRIVER_T2CAN_FD)
+    // MCP2518FD: the TREC flag byte (TXBO/TXBP/RXBP/TXWARN/RXWARN/EWARN)
+    // sits at bits 16..23 — the diagnostic's "controller error flags".
+    t2canSecondaryEflg = (uint8_t)(appDriverSecondary->mcp().readTrec() >> 16);
+#endif
 }
 
 static void t2canStalkInjectTick()
@@ -720,9 +744,9 @@ static void app_main_setup()
     mcpDashboardSetup(appHandler.get(), appDriver.get());
 #endif
 #endif
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
     t2canSetupSecondary();
-    // Wire the MCP2515 TX callback so the dashboard counts injected frames
+    // Wire the secondary TX callback so the dashboard counts injected frames
     // sent on the secondary (Party CAN) bus.
     if (appDriverSecondary && dashDriver)
         appDriverSecondary->onSendFrame = dashDriver->onSendFrame;
@@ -779,7 +803,7 @@ static void app_can_task(void *)
         if (dashOtaGuardTick((uint32_t)millis()))
             dashLog(String("[OTA] guard stale-clear after stream stall (staleClears=") +
                     dashOtaGuardStaleClears() + ")");
-#ifdef DRIVER_T2CAN_DUAL
+#if defined(DRIVER_T2CAN_DUAL) || defined(DRIVER_T2CAN_FD)
         t2canDrainSecondary();
         t2canServiceModeTick();
         t2canBus2HealthTick();

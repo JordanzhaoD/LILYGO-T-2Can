@@ -20,6 +20,13 @@ constexpr uint8_t MCP2518_INSTRUCTION_RESET = 0x00;
 constexpr uint8_t MCP2518_INSTRUCTION_READ  = 0x03;
 constexpr uint8_t MCP2518_INSTRUCTION_WRITE = 0x02;
 
+// The bit timing below is computed for the board's 40 MHz crystal. If an env
+// ever declares a different crystal, refuse to build rather than put silent
+// wrong bit timing on the bus.
+#if defined(MCP2518_CRYSTAL_HZ) && MCP2518_CRYSTAL_HZ != 40000000
+#error "mcp2518fd_regs.h pins 500 kbps timing for a 40 MHz crystal; MCP2518_CRYSTAL_HZ disagrees"
+#endif
+
 // Operation mode "Classic CAN" (C1CON REQOP field): FD frames disabled,
 // classic 8-byte frames only — what the Legacy vehicle bus speaks.
 constexpr uint8_t MCP2518_OPMODE_CLASSIC = 0x06;
