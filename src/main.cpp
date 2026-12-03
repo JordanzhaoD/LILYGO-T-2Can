@@ -229,7 +229,15 @@ uint32_t t2canBus2TxErrCount(void) { return t2canSecondaryTxErrCount; }
 uint8_t t2canBus2Eflg(void) { return t2canSecondaryEflg; }
 uint32_t t2canBus2RecoveryCount(void) { return appDriverSecondary ? appDriverSecondary->recoveryCount() : 0; }
 uint8_t t2canBus2ConsecutiveTxFailures(void) { return appDriverSecondary ? appDriverSecondary->consecutiveTxFailures() : 0; }
-uint32_t t2canBus2RxDropped(void) { return appDriverSecondary ? appDriverSecondary->rxOverrunCount() : 0; }
+uint32_t t2canBus2RxDropped(void)
+{
+#if defined(DRIVER_T2CAN_FD)
+    // MCP2518FD counts RX FIFO overflow (RXOVIF) in the core driver.
+    return appDriverSecondary ? appDriverSecondary->rxOverrunCount() : 0;
+#else
+    return 0; // MCP2515 has no RX-overflow counter to report
+#endif
+}
 const DashTxEvidence &t2canServiceTxEvidence(void) { return serviceTxEvidence; }
 uint8_t t2canServiceLastCommand(void) { return g_svcLastCommand; }
 bool t2canBus2IdAt(uint16_t i, uint16_t *id, uint8_t *dlc, uint8_t data[8], uint32_t *count)
