@@ -1,5 +1,5 @@
 70511aa57b11b0b84e8af972f61ebc6be720cd1627d0c39db96548c8e5d68a25  LILYGO-T-2CAN-FD_bootloader.bin
-7b9b9cbd1778ea6a21d32f175fcd6b6d48e68896aa6468e611b7de6312b7992a  LILYGO-T-2CAN-FD_v6.1.0-beta.12_full_merged.bin
-0e77414bff2ebf06f89baf70275fcd11fbafb7099fa1883b499af3a9c3e30650  LILYGO-T-2CAN-FD_v6.1.0-beta.12_ota_app.bin
+79d3b5258b2f8dbc4d1c1664b022537ffabae165d27b365bccf445eafac33ffc  LILYGO-T-2CAN-FD_v6.1.0-beta.12_full_merged.bin
+25526317b436475eccad44fe23117310e8bb4f64aecd51275fcc3380fe788a90  LILYGO-T-2CAN-FD_v6.1.0-beta.12_ota_app.bin
 7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f  ota_data_initial.bin
 d7cca4968173011e2563bc81b8969ff183af13b2e494ed61ec4016d007d8e946  partitions.bin
